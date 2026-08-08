@@ -8,9 +8,17 @@ ESP32 + Bluetooth HID remote = brushless motor control
 
 ### 🛒 Required Components:
 - **Bluetooth remote BT13**: [AliExpress](https://a.aliexpress.com/_EIvUKYS) *(tested and working)*
-- **Motor controller**: [AliExpress](https://a.aliexpress.com/_EyfVQSQ)
+- **Motor controller (ZS-X11FV3 or ZS-X11H)**: [AliExpress](https://a.aliexpress.com/_EyfVQSQ)
 - **Brushless motor**: [AliExpress](https://a.aliexpress.com/_Exu4xp0)
 - **ESP32 board**: [AliExpress](https://a.aliexpress.com/_ExqenUe)
+
+### ⚙️ ZS-X11FV3 Driver Setup (Important!)
+By default, the driver expects an analog signal. You must switch it to 1kHz PWM mode before connecting to ESP32:
+1. Turn the built-in blue variable speed potentiometer on the driver board counterclockwise to the absolute minimum.
+2. Press and hold the small switch button on the board, then power on the motherboard.
+3. The LED indicator will flash and go out, entering the signal switching mode.
+4. Short press the switch button until the LED flashes exactly **TWICE** (this selects PWM input mode).
+5. Press and hold the switch button for 2 seconds to save the mode. The LED will turn solid on.
 
 ### ⚡ Automatic Installation
 
@@ -45,7 +53,7 @@ cd sup-esurf-controller
 
 ### Bluetooth Remote Requirements:
 - **Protocol**: Bluetooth Classic (BR/EDR) - NOT Bluetooth Low Energy (BLE)
-- **Profile**: HID (Human Interface Device) 
+- **Profile**: HID (Human Interface Device)  
 - **Device Class**: Consumer Control or Generic HID
 - **HID Usage Codes**: Must send specific codes (see table below)
 
@@ -90,7 +98,7 @@ cd sup-esurf-controller
    - If your remote is compatible but has different MAC address
    - Change `bt13_addr` in `main/main.c` to your remote's MAC
 
-### 🛠️ Step-by-step Instructions:
+### 🛠 Step-by-step Instructions:
 
 1. **Find MAC address** of your remote
 2. **Change MAC in code**: `main/main.c`, line 44
@@ -113,7 +121,7 @@ cd sup-esurf-controller
 
 The script automatically checks and suggests how to install:
 - **git** - for downloading ESP-IDF
-- **python3** - ESP-IDF foundation  
+- **python3** - ESP-IDF foundation   
 - **curl** - for downloading dependencies
 - **pip3** - Python package manager
 
@@ -124,7 +132,7 @@ The script automatically checks and suggests how to install:
 # Ubuntu/Debian
 sudo apt update && sudo apt install git python3 curl python3-pip
 
-# CentOS/RHEL/Fedora  
+# CentOS/RHEL/Fedora   
 sudo yum install git python3 curl python3-pip
 
 # macOS
@@ -134,7 +142,7 @@ brew install git python3 curl
 </details>
 
 <details>
-<summary>🛠️ Manual Installation (for experienced users)</summary>
+<summary>🛠 Manual Installation (for experienced users)</summary>
 
 #### 1. Requirements
 - **ESP-IDF v5.4+** (required)
@@ -176,10 +184,10 @@ idf.py -p /dev/ttyUSB0 monitor
 
 ### Connection Diagram
 ```
-ESP32 GPIO 25 → Controller PWM input (speed signal)
-ESP32 GPIO 26 → Controller reverse (direction)
-ESP32 GND     → Controller GND
-ESP32 GPIO 2  → LED (status indication)
+ESP32 GPIO 25 → Controller Signal input (PWM)
+ESP32 GPIO 26 → Controller DIR (Direction)
+ESP32 GND     → Controller Signal GND
+ESP32 GPIO 2  → LED (Status indication)
 ```
 
 ## 🎮 BT13 Control
@@ -197,7 +205,7 @@ ESP32 GPIO 2  → LED (status indication)
 - **0 level**: complete stop
 - **Smooth control**: short presses for precise adjustment (20% step)
 - **Quick control**: long presses for maximum speed
-- **Auto-stop**: motor stops after 10 seconds if BT13 disconnects
+- **Safety Auto-stop**: motor fully stops after 2 seconds if BT13 disconnects
 
 ### Work Monitoring
 After flashing, ESP32 monitoring starts automatically:
@@ -231,7 +239,7 @@ Edit `main/main.c`:
 
 ### Changing BT13 MAC Address
 
-⚠️ **IMPORTANT**: Remote search happens **ONLY by MAC address**, not by device name!
+⚠ **IMPORTANT**: Remote search happens **ONLY by MAC address**, not by device name!
 
 #### 🔍 How to Find Your BT13 MAC Address
 

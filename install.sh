@@ -26,8 +26,8 @@ MAIN_C_FILE="$PROJECT_DIR/main/main.c"
 # Function to print header
 print_header() {
     echo -e "${BLUE}╔══════════════════════════════════════════════════════════════╗${NC}"
-    echo -e "${BLUE}║         ESP32 Bluetooth Motor Control Setup (EN)            ║${NC}"
-    echo -e "${BLUE}║       github.com/sanfisko/sup-esurf-controller     ║${NC}"
+    echo -e "${BLUE}║          SUP eSurf Controller Setup (EN)                     ║${NC}"
+    echo -e "${BLUE}║       github.com/sanfisko/sup-esurf-controller               ║${NC}"
     echo -e "${BLUE}╚══════════════════════════════════════════════════════════════╝${NC}"
     echo ""
 }
@@ -76,7 +76,7 @@ check_system_dependencies() {
         echo -e "${GREEN}✅ All system dependencies are installed${NC}"
         return 0
     else
-        echo -e "${YELLOW}⚠️  Missing dependencies: ${missing_deps[*]}${NC}"
+        echo -e "${YELLOW}⚠  Missing dependencies: ${missing_deps[*]}${NC}"
         echo -e "${BLUE}💡 Would you like to install them automatically?${NC}"
         read -p "Install missing dependencies? (Y/n): " -n 1 -r
         echo
@@ -265,7 +265,7 @@ check_bluetooth_tools() {
     fi
     
     if [ "$tools_available" = false ]; then
-        echo -e "${YELLOW}⚠️  Bluetooth tools not found${NC}"
+        echo -e "${YELLOW}⚠  Bluetooth tools not found${NC}"
         echo -e "${BLUE}💡 Would you like to install them automatically?${NC}"
         read -p "Install Bluetooth packages? (Y/n): " -n 1 -r
         echo
@@ -318,7 +318,7 @@ enable_bluetooth() {
             fi
             
             if ! systemctl is-enabled --quiet bluetooth; then
-                echo -e "${YELLOW}⚙️ Enabling bluetooth autostart...${NC}"
+                echo -e "${YELLOW}⚙ Enabling bluetooth autostart...${NC}"
                 sudo systemctl enable bluetooth
             fi
         fi
@@ -361,7 +361,7 @@ enable_bluetooth() {
         if [ "$bt_status" = "yes" ]; then
             echo -e "${GREEN}✅ Bluetooth adapter enabled${NC}"
         else
-            echo -e "${YELLOW}⚠️ Failed to enable Bluetooth adapter${NC}"
+            echo -e "${YELLOW}⚠ Failed to enable Bluetooth adapter${NC}"
             return 1
         fi
     fi
@@ -480,7 +480,7 @@ EOF
     
     # Check results
     if [ ! -s "$devices_file" ]; then
-        echo -e "${YELLOW}⚠️  No devices found${NC}"
+        echo -e "${YELLOW}⚠  No devices found${NC}"
         echo ""
         echo -e "${BLUE}🔍 Bluetooth diagnostics:${NC}"
         
@@ -519,7 +519,7 @@ EOF
 
 # Function for manual MAC address input
 manual_mac_input() {
-    echo -e "${BLUE}✏️  Manual MAC address input${NC}"
+    echo -e "${BLUE}✏  Manual MAC address input${NC}"
     echo -e "${CYAN}Enter your BT13 remote MAC address in format XX:XX:XX:XX:XX:XX${NC}"
     echo -e "${YELLOW}Example: 8B:EB:75:4E:65:97${NC}"
     echo ""
@@ -569,7 +569,7 @@ select_bluetooth_device() {
         
         if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 0 ] && [ "$choice" -le "$((${#devices[@]}+1))" ]; then
             if [ "$choice" -eq 0 ]; then
-                echo -e "${YELLOW}⚠️  Using default MAC${NC}"
+                echo -e "${YELLOW}⚠  Using default MAC${NC}"
                 return 1
             elif [ "$choice" -eq "$((${#devices[@]}+1))" ]; then
                 return $(manual_mac_input && echo 0 || echo 1)
@@ -628,8 +628,8 @@ update_mac_in_code() {
     # Create backup
     cp "$MAIN_C_FILE" "$MAIN_C_FILE.backup"
     
-    # Update MAC address in code
-    if sed -i.tmp "s/uint8_t target_mac\[6\] = {[^}]*}/uint8_t target_mac[6] = $mac_array/" "$MAIN_C_FILE"; then
+    # Update MAC address in code (using new variable name bt13_addr)
+    if sed -i.tmp "s/static esp_bd_addr_t bt13_addr = {[^}]*}/static esp_bd_addr_t bt13_addr = $mac_array/" "$MAIN_C_FILE"; then
         rm -f "$MAIN_C_FILE.tmp"
         echo -e "${GREEN}✅ MAC address updated in code: $mac_array${NC}"
         echo -e "${GREEN}💾 Backup created: $MAIN_C_FILE.backup${NC}"
@@ -649,7 +649,7 @@ bluetooth_setup() {
     
     # Check tools
     if ! check_bluetooth_tools; then
-        echo -e "${YELLOW}⚠️  Bluetooth tools unavailable${NC}"
+        echo -e "${YELLOW}⚠  Bluetooth tools unavailable${NC}"
         echo ""
         echo -e "${BLUE}💡 Would you like to enter MAC address manually?${NC}"
         read -p "Enter MAC manually? (y/N): " -n 1 -r
@@ -669,7 +669,7 @@ bluetooth_setup() {
     
     # Enable Bluetooth
     if ! enable_bluetooth; then
-        echo -e "${YELLOW}⚠️  Failed to enable Bluetooth${NC}"
+        echo -e "${YELLOW}⚠  Failed to enable Bluetooth${NC}"
         echo ""
         echo -e "${BLUE}💡 Would you like to enter MAC address manually?${NC}"
         read -p "Enter MAC manually? (y/N): " -n 1 -r
@@ -689,7 +689,7 @@ bluetooth_setup() {
     
     # Scan for devices
     if ! scan_bluetooth_devices; then
-        echo -e "${YELLOW}⚠️  Scanning yielded no results${NC}"
+        echo -e "${YELLOW}⚠  Scanning yielded no results${NC}"
         echo ""
         echo -e "${BLUE}💡 Would you like to enter MAC address manually?${NC}"
         read -p "Enter MAC manually? (y/N): " -n 1 -r
@@ -715,7 +715,7 @@ bluetooth_setup() {
             return 0
         fi
     else
-        echo -e "${YELLOW}⚠️  Using default MAC address${NC}"
+        echo -e "${YELLOW}⚠  Using default MAC address${NC}"
         return 0
     fi
     
@@ -732,7 +732,7 @@ check_esp_idf() {
         # Check if update is needed
         git fetch --tags >/dev/null 2>&1
         if ! git describe --tags --exact-match >/dev/null 2>&1 || [ "$(git describe --tags --exact-match)" != "$ESP_IDF_VERSION" ]; then
-            echo -e "${YELLOW}⚠️  Stable version $ESP_IDF_VERSION available${NC}"
+            echo -e "${YELLOW}⚠  Stable version $ESP_IDF_VERSION available${NC}"
             return 1
         else
             echo -e "${GREEN}✅ Current stable version installed${NC}"
@@ -754,7 +754,7 @@ install_esp_idf() {
     
     # Remove old version if exists
     if [ -d "esp-idf" ]; then
-        echo -e "${YELLOW}🗑️  Removing old version...${NC}"
+        echo -e "${YELLOW}🗑  Removing old version...${NC}"
         rm -rf esp-idf
     fi
     
@@ -864,7 +864,7 @@ analyze_monitor_logs() {
         echo -e "${GREEN}✅ BT13 activity detected in logs!${NC}"
         return 0
     else
-        echo -e "${YELLOW}⚠️  BT13 connection not detected in logs${NC}"
+        echo -e "${YELLOW}⚠  BT13 connection not detected in logs${NC}"
         echo -e "${BLUE}For repeated monitoring run:${NC}"
         echo -e "${YELLOW}idf.py monitor${NC}"
         return 1
@@ -881,7 +881,7 @@ offer_cleanup() {
     echo
     
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        echo -e "${BLUE}🗑️  Removing ESP-IDF...${NC}"
+        echo -e "${BLUE}🗑  Removing ESP-IDF...${NC}"
         rm -rf "$ESP_DIR"
         echo -e "${GREEN}✅ ESP-IDF removed${NC}"
     else
@@ -919,7 +919,7 @@ main() {
                 install_esp_idf
             fi
         else
-            echo -e "${YELLOW}⚠️  Installation cancelled${NC}"
+            echo -e "${YELLOW}⚠  Installation cancelled${NC}"
             exit 0
         fi
     fi
@@ -947,7 +947,7 @@ main() {
             echo -e "${GREEN}🎉 Installation completed successfully!${NC}"
             offer_cleanup
         else
-            echo -e "${YELLOW}⚠️  Project flashed, but BT13 connection needs verification${NC}"
+            echo -e "${YELLOW}⚠  Project flashed, but BT13 connection needs verification${NC}"
         fi
     else
         echo -e "${RED}❌ Flashing error. Check ESP32 connection${NC}"
