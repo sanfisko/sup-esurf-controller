@@ -3,8 +3,8 @@
  * ESP32 HID Host для подключения к пульту BT13
  * Универсальное управление бесщеточным двигателем
  *
- * Обновление: Стартовый ШИМ снижен до 85 (33% мощности).
- * Три передачи теперь распределены как 33%, 66% и 100%.
+ * Обновление: Экспериментальный абсолютно плавный пуск.
+ * ШИМ линейно возрастает от 0 без "прыжка" через мертвую зону.
  */
 
 #include <stdio.h>
@@ -36,15 +36,10 @@ static const char *TAG = "BT_MOTOR_CONTROL";
 // УНИВЕРСАЛЬНЫЕ НАСТРОЙКИ ОБОРУДОВАНИЯ И КОНТРОЛЛЕРА
 // ==============================================================================
 
-// Пины ESP32 для управления мотором
 #define MOTOR_SPEED_PIN     GPIO_NUM_25
 #define MOTOR_DIR_PIN       GPIO_NUM_26
 #define LED_PIN             GPIO_NUM_2
-
-// Пин для сенсорной кнопки TTP223 (Должен поддерживать пробуждение - RTC GPIO)
 #define TOUCH_BUTTON_PIN    GPIO_NUM_27
-
-// Пин для термодатчика DS18B20 (обязателен подтягивающий резистор 4.7кОм к 3.3V)
 #define TEMP_SENSOR_PIN     GPIO_NUM_4
 
 // Настройки порогов температуры (в градусах Цельсия)
@@ -60,71 +55,64 @@ static const char *TAG = "BT_MOTOR_CONTROL";
 #define LEDC_CHANNEL        LEDC_CHANNEL_0
 #define LEDC_DUTY_RES       LEDC_TIMER_8_BIT
 
-// Минимальный стартовый ШИМ (обход "мертвой зоны" контроллера)
-// 85 из 255 - это 33% физической мощности
+// Целевой уровень первой скорости (85 из 255 = 33% мощности)
 #define MIN_START_PWM       85
-
-// Настройки согласования логических уровней
 #define INVERT_PWM_SIGNAL   0
-
-// Логика направления вращения (1 или 0)
 #define DIR_FORWARD_LEVEL   1
 #define DIR_BACKWARD_LEVEL  0
 
 // ==============================================================================
+// ТАЙМАУТЫ И ПЛАВНЫЙ ПУСК (SOFT START)
+// ==============================================================================
 
-// MAC адрес пульта BT13 
+#define MOTOR_STOP_TIMEOUT_MS   2000    
+#define AUTO_SLEEP_TIMEOUT_MS   180000  
+#define DEEP_SLEEP_HOLD_TIME_MS 3000
+#define LONG_PRESS_RELEASE_TIMEOUT_MS 200
+
+// Настройки плавности хода
+#define FADE_DELAY_MS        15   
+#define PWM_STEP_ACCEL       2    
+#define PWM_STEP_DECEL       4    
+#define PWM_STEP_EMERGENCY   15   
+
+// ==============================================================================
+
 static esp_bd_addr_t bt13_addr = {0x11, 0xD5, 0xEE, 0x54, 0xCD, 0xC3};
 
-// Переменные управления двигателем
+// Глобальные переменные управления
 static int speed_level = 0;        
 static bool motor_enabled = false; 
 static bool long_press_active = false; 
-
-// Настройки управления
 static const int max_speed_level = 3;    
 
-// Состояние термозащиты
+// Термозащита и состояния системы
 static float current_temperature = -999.0;
 static bool thermal_warning_active = false;
 static bool thermal_critical_active = false;
+static bool is_shutting_down = false; 
 
-// Переменные для отслеживания длинных нажатий пульта
+// Пульт и Bluetooth
 static uint32_t bt_long_press_start_time = 0;
 static uint32_t bt_last_long_press_event_time = 0;
 static uint16_t bt_long_press_button = 0;
 static bool bt_is_long_press_detected = false;
-
-// Переменные системы и умного сна
 static uint32_t touch_press_start_time = 0;
 static bool intentional_disconnect_flag = false; 
-static bool is_shutting_down = false; 
+static bool bt13_connected = false;
+static bool restart_scan_needed = false;
+static bool scanning_in_progress = false;
+static uint32_t disconnection_start_time = 0; 
 
-// Таймаут для определения отпускания кнопки Bluetooth (мс)
-#define LONG_PRESS_RELEASE_TIMEOUT_MS 200
-
-// Время удержания сенсорной кнопки для ухода в сон (мс)
-#define DEEP_SLEEP_HOLD_TIME_MS 3000
-
-// HID Usage коды для кнопок BT13
+// HID Коды
 #define HID_USAGE_SHORT_PLUS    0x0004   
 #define HID_USAGE_SHORT_MINUS   0x0008   
 #define HID_USAGE_STOP          0x0010   
 #define HID_USAGE_LONG_PLUS     0x0001   
 #define HID_USAGE_LONG_MINUS    0x0002   
 
-// HID Host переменные
-static bool bt13_connected = false;
-static bool restart_scan_needed = false;
-static bool scanning_in_progress = false;
-
-// Переменные для автоматической остановки мотора
-static uint32_t disconnection_start_time = 0;
-static const uint32_t MOTOR_STOP_TIMEOUT_MS = 2000;  
-
 // Функции
 static void motor_init(void);
-static void motor_update_state(void);
 static void print_motor_status(void);
 static void short_press_plus(void);
 static void short_press_minus(void);
@@ -136,11 +124,13 @@ static void motor_stop(void);
 static void led_blink(int times, int delay_ms);
 static void enter_deep_sleep(void);
 
-// Bluetooth callback-функции
+// Задачи
 static void bt_gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param);
 static void hid_host_cb(void *handler_args, const char *event_name, int32_t event_id, void *param);
 static void start_scan_for_bt13(void);
 static void connection_monitor_task(void *pvParameters);
+static void motor_fade_task(void *pvParameters);
+static void temperature_monitor_task(void *pvParameters);
 
 // ---------------------------------------------------------
 // ПРОТОКОЛ 1-WIRE ДЛЯ DS18B20 
@@ -188,16 +178,11 @@ static void temperature_monitor_task(void *pvParameters) {
 
     while (1) {
         if (is_shutting_down) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            continue;
+            vTaskDelay(pdMS_TO_TICKS(1000)); continue;
         }
-
-        bool sensor_valid = false;
-        float read_temp = 0.0;
-
+        bool sensor_valid = false; float read_temp = 0.0;
         if (ds_reset()) {
-            ds_write_byte(0xCC); ds_write_byte(0x44); 
-            vTaskDelay(pdMS_TO_TICKS(800)); 
+            ds_write_byte(0xCC); ds_write_byte(0x44); vTaskDelay(pdMS_TO_TICKS(800)); 
             if (ds_reset()) {
                 ds_write_byte(0xCC); ds_write_byte(0xBE); 
                 uint8_t lsb = ds_read_byte(); uint8_t msb = ds_read_byte();
@@ -205,7 +190,6 @@ static void temperature_monitor_task(void *pvParameters) {
                 if (read_temp >= -10.0 && read_temp <= 150.0) sensor_valid = true;
             }
         }
-
         if (sensor_valid) {
             current_temperature = read_temp;
             if (current_temperature >= TEMP_CRITICAL) {
@@ -217,7 +201,6 @@ static void temperature_monitor_task(void *pvParameters) {
                 ESP_LOGI(TAG, "Critical temp cleared: %.1f C.", current_temperature);
                 thermal_critical_active = false;
             }
-
             if (current_temperature >= TEMP_WARNING && !thermal_critical_active) {
                 if (!thermal_warning_active) {
                     ESP_LOGW(TAG, "HIGH TEMPERATURE: %.1f C! Limiting power to Level 1.", current_temperature);
@@ -234,10 +217,66 @@ static void temperature_monitor_task(void *pvParameters) {
             }
             if (thermal_critical_active || thermal_warning_active) {
                 thermal_critical_active = false; thermal_warning_active = false;
-                ESP_LOGI(TAG, "Thermal limits removed due to offline sensor.");
+                ESP_LOGI(TAG, "Thermal limits removed.");
             }
         }
         vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
+// ---------------------------------------------------------
+// ЗАДАЧА ПЛАВНОГО ПУСКА (SOFT START)
+// ---------------------------------------------------------
+static void motor_fade_task(void *pvParameters) {
+    int current_pwm_signed = 0;
+    
+    while (1) {
+        if (is_shutting_down) {
+            vTaskDelay(pdMS_TO_TICKS(100)); continue;
+        }
+
+        int target_pwm_signed = 0;
+        if (motor_enabled && speed_level != 0) {
+            // Целевой ШИМ по-прежнему высчитывается корректно (85, 170 или 255)
+            int abs_target = MIN_START_PWM + ((abs(speed_level) - 1) * (255 - MIN_START_PWM) / (max_speed_level - 1));
+            target_pwm_signed = (speed_level > 0) ? abs_target : -abs_target;
+        }
+
+        if (current_pwm_signed != target_pwm_signed) {
+            
+            // Выбираем шаг: торможение, разгон или экстренный стоп
+            int step = PWM_STEP_ACCEL;
+            if (abs(current_pwm_signed) > abs(target_pwm_signed) || target_pwm_signed == 0) {
+                step = PWM_STEP_DECEL;
+            }
+            if (!bt13_connected) { 
+                step = PWM_STEP_EMERGENCY;
+            }
+
+            // Плавное изменение текущего значения к целевому (БЕЗ ПРЫЖКОВ И ПРОВЕРОК МЕРТВОЙ ЗОНЫ)
+            if (current_pwm_signed < target_pwm_signed) {
+                current_pwm_signed += step;
+                if (current_pwm_signed > target_pwm_signed) current_pwm_signed = target_pwm_signed;
+            } 
+            else if (current_pwm_signed > target_pwm_signed) {
+                current_pwm_signed -= step;
+                if (current_pwm_signed < target_pwm_signed) current_pwm_signed = target_pwm_signed;
+            }
+
+            // Физическое применение сигнала
+            bool forward = (current_pwm_signed >= 0);
+            int abs_pwm = abs(current_pwm_signed);
+
+            gpio_set_level(MOTOR_DIR_PIN, forward ? DIR_FORWARD_LEVEL : DIR_BACKWARD_LEVEL);
+            
+            int pwm_to_set = abs_pwm;
+            if (INVERT_PWM_SIGNAL) pwm_to_set = 255 - abs_pwm;
+
+            ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, pwm_to_set);
+            ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(FADE_DELAY_MS));
     }
 }
 
@@ -277,6 +316,9 @@ void app_main(void)
     motor_init();
     ESP_LOGI(TAG, "Motor initialized with %d Hz PWM", LEDC_FREQUENCY);
 
+    // Запуск обработчика плавного пуска с высоким приоритетом
+    xTaskCreate(motor_fade_task, "motor_fade", 2048, NULL, 6, NULL);
+
     if (wakeup_reason != ESP_SLEEP_WAKEUP_EXT0) {
         gpio_config_t touch_conf = {
             .intr_type = GPIO_INTR_DISABLE, .mode = GPIO_MODE_INPUT,
@@ -286,10 +328,9 @@ void app_main(void)
     }
     ESP_LOGI(TAG, "Touch button ready on GPIO %d", TOUCH_BUTTON_PIN);
 
-    ESP_LOGI(TAG, "Running boot indicator (1 sec spin)...");
+    ESP_LOGI(TAG, "Running boot indicator (Smooth 1 sec spin)...");
     speed_level = 1; 
     motor_enabled = true;
-    motor_update_state();
     vTaskDelay(pdMS_TO_TICKS(1000));
     motor_stop();
 
@@ -309,7 +350,6 @@ void app_main(void)
     if (ret != ESP_OK) return;
 
     ESP_ERROR_CHECK(esp_bt_gap_register_callback(bt_gap_cb));
-
     ESP_ERROR_CHECK(esp_hidh_init(&(esp_hidh_config_t){
         .callback = hid_host_cb, .event_stack_size = 4096, .callback_arg = NULL,
     }));
@@ -322,24 +362,29 @@ void app_main(void)
 
     while (1) {
         if (is_shutting_down) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            continue;
+            vTaskDelay(pdMS_TO_TICKS(100)); continue;
         }
 
         uint32_t current_time = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
+        if (!bt13_connected && disconnection_start_time > 0) {
+            if (current_time - disconnection_start_time > AUTO_SLEEP_TIMEOUT_MS) {
+                ESP_LOGW(TAG, "No connection for 3 minutes! Auto-sleeping to save battery...");
+                enter_deep_sleep(); continue;
+            }
+        }
+
         if (intentional_disconnect_flag) {
             intentional_disconnect_flag = false;
             ESP_LOGI(TAG, "Remote turned off by user! Going to Deep Sleep...");
-            enter_deep_sleep();
-            continue;
+            enter_deep_sleep(); continue;
         }
 
         if (thermal_critical_active) {
             if (motor_enabled || speed_level != 0) motor_stop_command();
         } else if (thermal_warning_active) {
-            if (speed_level > 1) { speed_level = 1; motor_update_state(); } 
-            else if (speed_level < -1) { speed_level = -1; motor_update_state(); }
+            if (speed_level > 1) { speed_level = 1; print_motor_status(); } 
+            else if (speed_level < -1) { speed_level = -1; print_motor_status(); }
         }
 
         if (gpio_get_level(TOUCH_BUTTON_PIN) == 1) {
@@ -371,7 +416,12 @@ static void enter_deep_sleep(void)
     
     ESP_LOGI(TAG, "Entering Deep Sleep...");
     
-    motor_stop();
+    speed_level = 0; motor_enabled = false;
+    
+    // При уходе в сон аппаратно глушим мотор мгновенно, минуя плавный пуск
+    ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, (INVERT_PWM_SIGNAL ? 255 : 0));
+    ledc_update_duty(LEDC_MODE, LEDC_CHANNEL);
+    
     led_blink(3, 300);
 
     rtc_gpio_pullup_dis(TOUCH_BUTTON_PIN);
@@ -407,40 +457,21 @@ static void motor_init(void)
     io_conf.pin_bit_mask = (1ULL << LED_PIN);
     gpio_config(&io_conf);
 
-    motor_update_state();
     gpio_set_level(LED_PIN, 0);
-}
-
-static void motor_update_state(void)
-{
-    int actual_speed = 0; bool forward = true;
-
-    if (motor_enabled && speed_level != 0) {
-        forward = (speed_level > 0);
-        actual_speed = MIN_START_PWM + ((abs(speed_level) - 1) * (255 - MIN_START_PWM) / (max_speed_level - 1));
-    }
-
-    int pwm_to_set = actual_speed;
-    if (INVERT_PWM_SIGNAL) pwm_to_set = 255 - actual_speed;
-
-    ESP_ERROR_CHECK(ledc_set_duty(LEDC_MODE, LEDC_CHANNEL, pwm_to_set));
-    ESP_ERROR_CHECK(ledc_update_duty(LEDC_MODE, LEDC_CHANNEL));
-    
-    gpio_set_level(MOTOR_DIR_PIN, forward ? DIR_FORWARD_LEVEL : DIR_BACKWARD_LEVEL);
 }
 
 static void print_motor_status(void)
 {
     if (!motor_enabled || speed_level == 0) {
-        ESP_LOGI(TAG, "Stopped");
+        ESP_LOGI(TAG, "Target: Stopped");
     } else {
         int actual_pwm = MIN_START_PWM + ((abs(speed_level) - 1) * (255 - MIN_START_PWM) / (max_speed_level - 1));
         int physical_percentage = (actual_pwm * 100) / 255;
         const char* direction = (speed_level > 0) ? "forward" : "backward";
         if (current_temperature == -999.0) {
-            ESP_LOGI(TAG, "Running %s at %d%% (Temp: N/A)", direction, physical_percentage);
+            ESP_LOGI(TAG, "Target: %s at %d%% (Temp: N/A)", direction, physical_percentage);
         } else {
-            ESP_LOGI(TAG, "Running %s at %d%% (Temp: %.1f C)", direction, physical_percentage, current_temperature);
+            ESP_LOGI(TAG, "Target: %s at %d%% (Temp: %.1f C)", direction, physical_percentage, current_temperature);
         }
     }
 }
@@ -448,20 +479,20 @@ static void print_motor_status(void)
 static void short_press_plus(void) {
     if (thermal_critical_active || is_shutting_down) return;
     int limit = thermal_warning_active ? 1 : max_speed_level;
-    if (speed_level < limit) { speed_level++; motor_enabled = (speed_level != 0); motor_update_state(); print_motor_status(); }
+    if (speed_level < limit) { speed_level++; motor_enabled = (speed_level != 0); print_motor_status(); }
 }
 
 static void short_press_minus(void) {
     if (thermal_critical_active || is_shutting_down) return;
     int limit = thermal_warning_active ? -1 : -max_speed_level;
-    if (speed_level > limit) { speed_level--; motor_enabled = (speed_level != 0); motor_update_state(); print_motor_status(); }
+    if (speed_level > limit) { speed_level--; motor_enabled = (speed_level != 0); print_motor_status(); }
 }
 
 static void start_long_press_plus(void) {
     if (thermal_critical_active || is_shutting_down) return;
     if (!long_press_active) {
         long_press_active = true; speed_level = thermal_warning_active ? 1 : max_speed_level; 
-        motor_enabled = true; motor_update_state(); print_motor_status();
+        motor_enabled = true; print_motor_status();
     }
 }
 
@@ -469,22 +500,22 @@ static void start_long_press_minus(void) {
     if (thermal_critical_active || is_shutting_down) return;
     if (!long_press_active) {
         long_press_active = true; speed_level = thermal_warning_active ? -1 : -max_speed_level; 
-        motor_enabled = true; motor_update_state(); print_motor_status();
+        motor_enabled = true; print_motor_status();
     }
 }
 
 static void end_long_press(void) {
     if (long_press_active) {
-        long_press_active = false; speed_level = 0; motor_enabled = false; motor_update_state(); print_motor_status();
+        long_press_active = false; speed_level = 0; motor_enabled = false; print_motor_status();
     }
 }
 
 static void motor_stop_command(void) {
-    long_press_active = false; speed_level = 0; motor_enabled = false; motor_update_state(); print_motor_status();
+    long_press_active = false; speed_level = 0; motor_enabled = false; print_motor_status();
 }
 
 static void motor_stop(void) {
-    speed_level = 0; motor_enabled = false; long_press_active = false; motor_update_state();
+    speed_level = 0; motor_enabled = false; long_press_active = false;
 }
 
 static void led_blink(int times, int delay_ms) {
@@ -533,7 +564,8 @@ static void hid_host_cb(void *handler_args, const char *event_name, int32_t even
     case 1: 
     case 4: 
         if (is_shutting_down) break; 
-        bt13_connected = false; disconnection_start_time = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        bt13_connected = false; 
+        disconnection_start_time = xTaskGetTickCount() * portTICK_PERIOD_MS;
         motor_stop(); led_blink(5, 100); 
         restart_scan_needed = true; 
         break;
@@ -581,8 +613,7 @@ static void hid_host_cb(void *handler_args, const char *event_name, int32_t even
 static void connection_monitor_task(void *pvParameters) {
     while (1) {
         if (is_shutting_down) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            continue;
+            vTaskDelay(pdMS_TO_TICKS(1000)); continue;
         }
 
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -596,8 +627,10 @@ static void connection_monitor_task(void *pvParameters) {
 
         if (!bt13_connected && disconnection_start_time > 0) {
             if (current_time - disconnection_start_time >= MOTOR_STOP_TIMEOUT_MS) {
-                if (motor_enabled || speed_level != 0) { motor_stop(); led_blink(10, 100); }
-                disconnection_start_time = 0;
+                if (motor_enabled || speed_level != 0) { 
+                    motor_stop(); 
+                    led_blink(10, 100); 
+                }
             }
         }
 

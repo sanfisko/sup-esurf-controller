@@ -589,7 +589,7 @@ main() {
     fi
     
     echo ""
-    bluetooth_setup
+    bluetooth_setup || true
     
     echo ""
     pin_setup
