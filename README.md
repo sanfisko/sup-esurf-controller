@@ -2,16 +2,17 @@
 
 > 🌍 **English version** | **[Русская версия →](README_ru.md)**
 
-Smart controller for electric SUP boards (eFoil/eSurf) based on ESP32 with Bluetooth remote, capacitive touch power management, and thermal protection.
+Smart controller for electric SUP boards (eFoil/eSurf) based on ESP32 with Bluetooth remote, capacitive touch power management, soft start, and thermal protection.
 
 ## 🚀 Key Features
 
 - **Smart Control**: 3 optimized gears (33%, 66%, 100%) for smooth start and cruising.
+- **Smooth Acceleration**: Asynchronous soft start algorithms to protect the motor and driver from current spikes.
 - **Deep Sleep**: Power the board on/off by holding a touch button through the hull (splash-proof).
-- **Power Sync**: When the remote is turned off, the ESP32 automatically enters deep sleep.
+- **Power Sync & Auto-Sleep**: When the remote is turned off, the ESP32 automatically enters deep sleep. The board also goes to sleep after 3 minutes of lost connection to save battery.
 - **Smart Auto-Recovery**: If connection is lost (remote falls in water), the motor stops instantly, and the board enters fast-scan mode to reconnect.
 - **Thermal Protection**: DS18B20 sensor on the heatsink. Limits power to gear 1 at 60°C, and forces a complete stop at 80°C.
-- **Haptic Feedback**: A short motor spin (1 sec) indicates successful boot or wake-up.
+- **Haptic Feedback**: A short smooth motor spin (1 sec) indicates successful boot or wake-up.
 
 ## 🛒 Required Components
 
@@ -34,8 +35,8 @@ By default, the driver expects an analog throttle. You must switch it to digital
 
 **Signal Wiring:**
 * `ESP32 GPIO 25` ➔ Controller `Signal input` terminal.
-* `ESP32 GPIO 26` ➔ Controller `DIR` terminal (for reverse).
 * `ESP32 GND` ➔ Controller `Signal GND` terminal. Common ground is mandatory!
+*(Note: Reverse is disabled in this firmware, DIR terminal is not used).*
 
 ### 2. TTP223 Touch Button Setup
 The module works through up to 5mm of plastic, allowing internal waterproof mounting.
@@ -63,9 +64,11 @@ cd sup-esurf-controller
 
 ## 🎮 BT13 Control Logic
 
-- **Short press (+ / -)**: Cycle through 3 speeds (33% ➔ 66% ➔ 100%).
-- **Long press (+ / -)**: Instant full throttle (100%) forward or backward.
-- **Middle button**: Instant motor stop.
+- **Short press (+)**: Increase speed gear (33% ➔ 66% ➔ 100%).
+- **Short press (-)**: Decrease speed gear. Ignored if the motor is already stopped.
+- **Long press (+)**: Smoothly accelerate to maximum speed (100%).
+- **Long press (-)**: Smoothly stop the motor.
+- **Middle button**: Instant motor stop (Emergency brake).
 - **Long hold middle button**: Powers off the remote. The ESP32 will detect this and automatically enter deep sleep.
 
 ## 💤 Deep Sleep Operation
