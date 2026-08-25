@@ -3,9 +3,10 @@
  * ESP32 HID Host для подключения к пульту BT13
  * Универсальное управление бесщеточным двигателем
  *
- * Обновление: Полностью удален реверс.
- * Кнопка минус только понижает скорость.
- * Плавный старт и защита от перегрева активны.
+ * Обновление: Каскадная термозащита.
+ * >= 60 C -> Ограничение до 2-й передачи
+ * >= 70 C -> Ограничение до 1-й передачи
+ * >= 80 C -> Экстренная остановка
  */
 
 #include <stdio.h>
@@ -39,10 +40,13 @@ static const char *TAG = "BT_MOTOR_CONTROL";
 #define TOUCH_BUTTON_PIN    GPIO_NUM_27
 #define TEMP_SENSOR_PIN     GPIO_NUM_4
 
-#define TEMP_WARNING        60.0
-#define TEMP_CRITICAL       80.0
-#define TEMP_HYST_WARN      55.0  
-#define TEMP_HYST_CRIT      70.0  
+// Каскадные настройки порогов температуры (в градусах Цельсия)
+#define TEMP_WARNING_60     60.0
+#define TEMP_WARNING_70     70.0
+#define TEMP_CRITICAL_80    80.0
+#define TEMP_HYST_60        55.0  
+#define TEMP_HYST_70        65.0  
+#define TEMP_HYST_80        75.0  
 
 #define LEDC_FREQUENCY      5000  
 #define LEDC_TIMER          LEDC_TIMER_0
@@ -72,7 +76,8 @@ static bool long_press_active = false;
 static const int max_speed_level = 3;    
 
 static float current_temperature = -999.0;
-static bool thermal_warning_active = false;
+static bool thermal_warning_60_active = false;
+static bool thermal_warning_70_active = false;
 static bool thermal_critical_active = false;
 static bool is_shutting_down = false; 
 
@@ -169,31 +174,52 @@ static void temperature_monitor_task(void *pvParameters) {
         }
         if (sensor_valid) {
             current_temperature = read_temp;
-            if (current_temperature >= TEMP_CRITICAL) {
+            
+            // Проверка экстренной остановки (>= 80C)
+            if (current_temperature >= TEMP_CRITICAL_80) {
                 if (!thermal_critical_active) {
                     ESP_LOGE(TAG, "CRITICAL TEMPERATURE: %.1f C! Stopping motor.", current_temperature);
-                    thermal_critical_active = true; thermal_warning_active = true;
+                    thermal_critical_active = true; 
+                    thermal_warning_70_active = true;
+                    thermal_warning_60_active = true;
                 }
-            } else if (current_temperature <= TEMP_HYST_CRIT && thermal_critical_active) {
+            } else if (current_temperature <= TEMP_HYST_80 && thermal_critical_active) {
                 ESP_LOGI(TAG, "Critical temp cleared: %.1f C.", current_temperature);
                 thermal_critical_active = false;
             }
-            if (current_temperature >= TEMP_WARNING && !thermal_critical_active) {
-                if (!thermal_warning_active) {
+
+            // Проверка ограничения до 1 передачи (>= 70C)
+            if (current_temperature >= TEMP_WARNING_70 && !thermal_critical_active) {
+                if (!thermal_warning_70_active) {
                     ESP_LOGW(TAG, "HIGH TEMPERATURE: %.1f C! Limiting power to Level 1.", current_temperature);
-                    thermal_warning_active = true;
+                    thermal_warning_70_active = true;
+                    thermal_warning_60_active = true;
                 }
-            } else if (current_temperature <= TEMP_HYST_WARN && thermal_warning_active && !thermal_critical_active) {
-                ESP_LOGI(TAG, "Warning temp cleared: %.1f C.", current_temperature);
-                thermal_warning_active = false;
+            } else if (current_temperature <= TEMP_HYST_70 && thermal_warning_70_active && !thermal_critical_active) {
+                ESP_LOGI(TAG, "70C Warning temp cleared: %.1f C.", current_temperature);
+                thermal_warning_70_active = false;
             }
+
+            // Проверка ограничения до 2 передачи (>= 60C)
+            if (current_temperature >= TEMP_WARNING_60 && !thermal_warning_70_active && !thermal_critical_active) {
+                if (!thermal_warning_60_active) {
+                    ESP_LOGW(TAG, "ELEVATED TEMPERATURE: %.1f C! Limiting power to Level 2.", current_temperature);
+                    thermal_warning_60_active = true;
+                }
+            } else if (current_temperature <= TEMP_HYST_60 && thermal_warning_60_active && !thermal_warning_70_active && !thermal_critical_active) {
+                ESP_LOGI(TAG, "60C Warning temp cleared: %.1f C.", current_temperature);
+                thermal_warning_60_active = false;
+            }
+
         } else {
             if (current_temperature != -999.0) {
                 ESP_LOGW(TAG, "Temperature sensor missing or abnormal! Protection bypassed.");
                 current_temperature = -999.0;
             }
-            if (thermal_critical_active || thermal_warning_active) {
-                thermal_critical_active = false; thermal_warning_active = false;
+            if (thermal_critical_active || thermal_warning_70_active || thermal_warning_60_active) {
+                thermal_critical_active = false; 
+                thermal_warning_70_active = false; 
+                thermal_warning_60_active = false;
                 ESP_LOGI(TAG, "Thermal limits removed.");
             }
         }
@@ -339,10 +365,13 @@ void app_main(void)
             enter_deep_sleep(); continue;
         }
 
+        // Принудительное понижение передач при перегреве в реальном времени
         if (thermal_critical_active) {
             if (motor_enabled || speed_level != 0) motor_stop_command();
-        } else if (thermal_warning_active) {
+        } else if (thermal_warning_70_active) {
             if (speed_level > 1) { speed_level = 1; print_motor_status(); } 
+        } else if (thermal_warning_60_active) {
+            if (speed_level > 2) { speed_level = 2; print_motor_status(); } 
         }
 
         if (gpio_get_level(TOUCH_BUTTON_PIN) == 1) {
@@ -436,7 +465,12 @@ static void print_motor_status(void)
 
 static void short_press_plus(void) {
     if (thermal_critical_active || is_shutting_down) return;
-    int limit = thermal_warning_active ? 1 : max_speed_level;
+    
+    // Блокируем повышение передач при перегреве
+    int limit = max_speed_level;
+    if (thermal_warning_70_active) limit = 1;
+    else if (thermal_warning_60_active) limit = 2;
+    
     if (speed_level < limit) { speed_level++; motor_enabled = true; print_motor_status(); }
 }
 
@@ -452,7 +486,14 @@ static void short_press_minus(void) {
 static void start_long_press_plus(void) {
     if (thermal_critical_active || is_shutting_down) return;
     if (!long_press_active) {
-        long_press_active = true; speed_level = thermal_warning_active ? 1 : max_speed_level; 
+        long_press_active = true; 
+        
+        // Разгоняемся только до разрешенной перегревом передачи
+        int limit = max_speed_level;
+        if (thermal_warning_70_active) limit = 1;
+        else if (thermal_warning_60_active) limit = 2;
+        
+        speed_level = limit; 
         motor_enabled = true; print_motor_status();
     }
 }
